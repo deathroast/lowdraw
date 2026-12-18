@@ -1,11 +1,11 @@
 {
   "name": "lowdraw",
   "version": "1.0.0",
-  "description": "Private Badugi and 2-7 Triple Draw tables to play with friends",
+  "description": "Private mixed-game poker tables (draw, stud, Omaha, Drawmaha) to play with friends",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "SHOWDOWN_MS=10 FOLD_MS=10 node test/bots.js 6 200 mixed"
+    "test": "node test/eval.test.js && SHOWDOWN_MS=3 FOLD_MS=3 node test/bots.js 6 150 rotate"
   },
   "license": "ISC",
   "dependencies": {

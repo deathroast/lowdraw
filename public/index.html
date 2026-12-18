@@ -3,27 +3,29 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LowDraw — Badugi & 2-7 Triple Draw with friends</title>
+<title>LowDraw — mixed games with friends</title>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <div id="home" class="hidden">
   <div class="home-card">
     <div class="logo big"><span class="logo-mark">◆</span> LowDraw</div>
-    <p class="tag">Private draw-poker tables for you and your friends. No sign-up; create a table and send the link.</p>
+    <p class="tag">Private mixed-game poker tables for you and your friends. No sign-up; create a table and send the link.</p>
     <form id="createForm">
-      <label>Game
-        <select name="variant">
-          <option value="badugi">Badugi</option>
-          <option value="td27">2-7 Triple Draw</option>
-          <option value="mixed">Mixed: Badugi / 2-7 (rotate each orbit)</option>
+      <label>Game <select name="game" id="cGame"></select></label>
+      <label>Betting <select name="structure" id="cStruct"></select></label>
+      <label>Game selection
+        <select name="mode">
+          <option value="fixed">Same game every hand</option>
+          <option value="loser">Loser's choice: whoever loses the most picks the next game</option>
+          <option value="rotate">Rotate through a list each orbit</option>
         </select>
       </label>
       <div class="row">
         <label>Small blind <input name="sb" type="number" min="1" value="10" required></label>
         <label>Big blind <input name="bb" type="number" min="1" value="20" required></label>
       </div>
-      <p class="hint">Fixed limit: bets are one big blind in the first two rounds and two big blinds in the last two. Capped at four bets per round, uncapped heads-up.</p>
+      <p class="hint">In limit games, bets are one big blind on early streets and two on later streets. Stud antes and bring-ins can be set in the host panel. There are 48 games, from Hold'em to 2-7 Razzdugi. Every game's betting structure can be changed later.</p>
       <button class="btn primary wide" type="submit">Create game</button>
     </form>
   </div>
@@ -48,8 +50,10 @@
       <div class="felt">
         <div class="center">
           <div id="phase" class="phase"></div>
+          <div id="board" class="board"></div>
           <div id="pot" class="pot"></div>
           <div id="centerMsg" class="center-msg"></div>
+          <div id="history" class="history"></div>
         </div>
       </div>
       <div id="seats"></div>

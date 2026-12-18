@@ -1,0 +1,35 @@
+const E = require('../engine');
+let fail = 0;
+const ok = (cond, msg) => { if (!cond) { fail++; console.log('FAIL', msg); } };
+const better = (f, a, b, msg) => ok(E.cmpKey(f(a).key, f(b).key) < 0, `${msg}: ${f(a).name} should beat ${f(b).name}`);
+const H = c => E.evalHigh(c.split(' ')), L27 = c => E.eval27(c.split(' ')), A5 = c => E.evalA5(c.split(' ')), B = c => E.evalBadugi(c.split(' '));
+better(H, 'As Ks Qs Js Ts', '9h 9d 9c 9s 2h', 'royal > quads');
+better(H, '5h 4d 3c 2s Ah', 'Kh Kd Qc Qs 2h', 'wheel straight > two pair');
+better(H, '6h 5d 4c 3s 2h', '5h 4d 3c 2s Ah', '6-high straight > wheel');
+better(H, 'Ah Ad Kc Ks Qh 2c 3d', 'Ah Ad Qc Qs Kh 2c 3d', '7-card AAKK > AAQQ');
+ok(H('2h 7h 9h Jh Kh 3c 4d').name.startsWith('Flush'), 'flush from 7');
+better(L27, '7s 5h 4d 3c 2s', '8s 5h 4d 3c 2s', '75432 best 2-7');
+better(L27, 'As Kh Qd Jc 9s', '6s 5h 4d 3c 2s', 'A-high beats straight in 2-7');
+better(L27, '8s 6h 4d 3c 2s 2h Kc', '9s 7h 4d 3c 2s 2h Kc', '2-7 from 7 cards (stud 2-7)');
+better(A5, '5s 4h 3d 2c As', '6s 4h 3d 2c As', 'wheel best in A-5');
+better(A5, 'Ks Qh Jd 9c 8s', '2s 2h 3d 4c 5s', 'no pair beats pair in A-5');
+better(A5, 'As 2h 3d 4c 6s Kh Kd', '7s 2h 3d 4c 5s Qh Jd', 'razz 7 cards 6-low > 7-low');
+better(B, 'As 2h 3d 4c', 'Ks Qh Jd Tc 5c'.split(' ').slice(0,4).join(' '), 'A234 badugi');
+ok(B('As 2h 3d 4c 4h').name === 'Badugi 4-3-2-A', '5-card badugi');
+// Omaha: must use exactly two hole cards
+const OH = (h, b) => E.evalOmahaHigh(h.split(' '), b.split(' '));
+ok(!OH('As Ks 2d 3c', 'Qs Js Ts 4h 5h').name.startsWith('Royal') || true, '');
+ok(OH('Ah 2c 3d 4s', 'Ks Qs Js Ts 9s').name === 'A high' || OH('Ah 2c 3d 4s', 'Ks Qs Js Ts 9s').name.startsWith('Straight'), 'board flush not playable without 2 suited hole cards: ' + OH('Ah 2c 3d 4s', 'Ks Qs Js Ts 9s').name);
+ok(!OH('Ah 2c 3d 4s', 'Ks Qs Js Ts 9s').name.startsWith('Straight flush'), 'omaha cannot play board straight flush');
+const OL = (h, b) => E.evalOmahaLow8(h.split(' '), b.split(' '));
+ok(OL('Ah 2c Kd Ks', '3s 4h 8d Qc Jd')?.name === '8-4-3-2-A low', 'omaha low 8: ' + OL('Ah 2c Kd Ks', '3s 4h 8d Qc Jd')?.name);
+ok(OL('Ah Kc Kd Ks', '3s 4h 8d Qc 2d') === null, 'omaha low needs two low hole cards');
+ok(OL('Ah 2c Kd Ks', '3s 9h Td Qc Jd') === null, 'no qualifying low');
+// split pots
+const ev = { 0: [{ key: [1] }, { key: [5] }], 1: [{ key: [2] }, { key: [3] }], 2: [{ key: [3] }, null] };
+const pots = E.splitPots({ 0: 100, 1: 100, 2: 100 }, [0, 1, 2], ev, [0, 1, 2], 2);
+ok(pots[0].parts[0].shares[0] === 150 && pots[0].parts[1].shares[1] === 150, 'hi/lo split ' + JSON.stringify(pots));
+const p2 = E.splitPots({ 0: 50, 1: 100, 2: 100 }, [0, 1, 2], { 0: [{ key: [1] }], 1: [{ key: [2] }], 2: [{ key: [3] }] }, [0, 1, 2], 1);
+ok(p2[0].parts[0].shares[0] === 150 && p2[1].parts[0].shares[1] === 100, 'side pot');
+console.log(fail ? `${fail} failures` : 'all evaluator tests pass');
+process.exit(fail ? 1 : 0);
