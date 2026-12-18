@@ -1,0 +1,21 @@
+{
+  "name": "lowdraw",
+  "version": "1.0.0",
+  "description": "Private Badugi and 2-7 Triple Draw tables to play with friends",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "SHOWDOWN_MS=10 FOLD_MS=10 node test/bots.js 6 200 mixed"
+  },
+  "license": "ISC",
+  "dependencies": {
+    "express": "^5.3.0",
+    "socket.io": "^4.8.4"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "devDependencies": {
+    "socket.io-client": "^4.8.4"
+  }
+}

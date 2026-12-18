@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LowDraw — Badugi & 2-7 Triple Draw with friends</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="home" class="hidden">
+  <div class="home-card">
+    <div class="logo big"><span class="logo-mark">◆</span> LowDraw</div>
+    <p class="tag">Private draw-poker tables for you and your friends. No sign-up; create a table and send the link.</p>
+    <form id="createForm">
+      <label>Game
+        <select name="variant">
+          <option value="badugi">Badugi</option>
+          <option value="td27">2-7 Triple Draw</option>
+          <option value="mixed">Mixed: Badugi / 2-7 (rotate each orbit)</option>
+        </select>
+      </label>
+      <div class="row">
+        <label>Small blind <input name="sb" type="number" min="1" value="10" required></label>
+        <label>Big blind <input name="bb" type="number" min="1" value="20" required></label>
+      </div>
+      <p class="hint">Fixed limit: bets are one big blind in the first two rounds and two big blinds in the last two. Capped at four bets per round, uncapped heads-up.</p>
+      <button class="btn primary wide" type="submit">Create game</button>
+    </form>
+  </div>
+</div>
+
+<div id="game" class="hidden">
+  <header class="topbar">
+    <div class="logo"><span class="logo-mark">◆</span> LowDraw</div>
+    <div id="gameTitle" class="game-title"></div>
+    <div class="top-actions">
+      <button class="btn ghost" id="copyLink">Copy invite link</button>
+      <button class="btn ghost" data-panel="log">Log</button>
+      <button class="btn ghost" data-panel="chat">Chat <span id="chatBadge" class="badge hidden"></span></button>
+      <button class="btn ghost" data-panel="ledger">Ledger</button>
+      <button class="btn ghost hidden" id="hostBtn" data-panel="host">Host <span id="reqBadge" class="badge hidden"></span></button>
+      <button class="btn ghost" data-panel="options">Options</button>
+    </div>
+  </header>
+
+  <main class="table-area">
+    <div class="table" id="table">
+      <div class="felt">
+        <div class="center">
+          <div id="phase" class="phase"></div>
+          <div id="pot" class="pot"></div>
+          <div id="centerMsg" class="center-msg"></div>
+        </div>
+      </div>
+      <div id="seats"></div>
+    </div>
+  </main>
+
+  <footer class="bottombar">
+    <div class="myhand">
+      <div id="myCards" class="mycards"></div>
+      <div id="myHandName" class="hand-name"></div>
+    </div>
+    <div id="controls" class="controls"></div>
+  </footer>
+
+  <aside id="panel" class="panel hidden">
+    <div class="panel-head"><span id="panelTitle"></span><button class="btn ghost small" id="closePanel">✕</button></div>
+    <div id="panelBody" class="panel-body"></div>
+    <form id="chatForm" class="chat-form hidden"><input id="chatInput" maxlength="300" placeholder="Say something…" autocomplete="off"><button class="btn primary small">Send</button></form>
+  </aside>
+</div>
+
+<div id="modal" class="modal hidden"><div class="modal-card" id="modalCard"></div></div>
+<div id="toast" class="toast hidden"></div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>
