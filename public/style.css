@@ -178,3 +178,7 @@ table.ledger th:first-child, table.ledger td:first-child { text-align: left; }
 
 .board-row { display: flex; gap: 5px; }
 .btn:disabled.act { opacity: .45; }
+
+.grp-h { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 1px; margin: 10px 0 4px; }
+#chSearch { margin-bottom: 4px; }
+.choose-grid .g.hidden, .choose-grid .grp.hidden { display: none; }

@@ -331,8 +331,21 @@ const GAMES = {
   drawmahaA5: g('Drawmaha A-5', 'Drawmaha', 'drawmaha', ['omahaHigh', 'drawA5'], 'pot', { cards: 5, desc: 'Drawmaha split: Omaha high / best A-5 low from your hand alone.' }),
   dramadugi: g('Dramadugi', 'Drawmaha', 'drawmaha', ['omahaHigh', 'badugi'], 'pot', { cards: 4, desc: 'Four-card Omaha with one draw after the flop. Split: Omaha high / best badugi from your hand.' }),
 };
-const STRUCT_NAMES = { limit: 'Limit', pot: 'Pot Limit', no: 'No Limit' };
-const STRUCT_SHORT = { limit: 'Limit', pot: 'PL', no: 'NL' };
+const STRUCT_NAMES = { limit: 'Limit', pot: 'Pot Limit', no: 'No Limit', potcap: 'Pot Limit (capped)', nocap: 'No Limit (capped)' };
+const STRUCT_SHORT = { limit: 'Limit', pot: 'PL', no: 'NL', potcap: 'PL Cap', nocap: 'NL Cap' };
+// The classic 10-game mix, each with its usual betting structure.
+const TEN_GAME = [
+  { game: 'holdem', structure: 'limit', name: "Limit Hold'em" },
+  { game: 'plo8', structure: 'limit', name: 'Limit Omaha Hi-Lo' },
+  { game: 'razz', structure: 'limit', name: 'Razz' },
+  { game: 'stud', structure: 'limit', name: 'Seven Card Stud' },
+  { game: 'stud8', structure: 'limit', name: 'Stud Hi-Lo' },
+  { game: 'holdem', structure: 'no', name: "No-Limit Hold'em" },
+  { game: 'plo', structure: 'pot', name: 'Pot-Limit Omaha' },
+  { game: 'sd27', structure: 'no', name: 'No-Limit 2-7 Single Draw' },
+  { game: 'td27', structure: 'limit', name: 'Limit 2-7 Triple Draw' },
+  { game: 'badugi', structure: 'limit', name: 'Limit Badugi' },
+];
 
 // ---------- Pot splitting ----------
 // contributions {seat: chips}; contenders: seats still in;
@@ -390,5 +403,5 @@ function splitPots(contributions, contenders, evals, order, nDims, fallback) {
 module.exports = {
   newDeck, shuffle, combos, cmpKey, rv, splitPots,
   evalHigh, evalHigh99, eval27, evalA5, evalLowQ, evalBadugi, evalHidugi, evalOmahaHigh, evalOmahaLow8,
-  DIMS, FIVE_CARD_DIMS, GAMES, FAMILIES, STRUCT_NAMES, STRUCT_SHORT,
+  DIMS, FIVE_CARD_DIMS, GAMES, FAMILIES, STRUCT_NAMES, STRUCT_SHORT, TEN_GAME,
 };

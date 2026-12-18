@@ -10,15 +10,19 @@
 
   const SUIT = { s: '♠', h: '♥', d: '♦', c: '♣' };
   const RANK = r => (r === 'T' ? '10' : r);
-  const STRUCT_SHORT = { limit: 'Limit', pot: 'PL', no: 'NL' };
+  const STRUCT_SHORT = { limit: 'Limit', pot: 'PL', no: 'NL', potcap: 'PL Cap', nocap: 'NL Cap' };
+  const structLabel = (names, k, cap) => (k.endsWith('cap') ? `${names[k.replace('cap', '')]} (${cap} BB cap)` : names[k]);
   const cardHTML = (c, cls = '', attrs = '') => c
     ? `<div class="card ${c[1] === 's' ? 's4' : c[1]} ${cls}" ${attrs}><span class="r">${RANK(c[0])}</span><span class="s">${SUIT[c[1]]}</span></div>`
     : `<div class="card back ${cls}" ${attrs}></div>`;
-  function groupedOptions(games, selected, structures) {
+  // value is "game" or, for 10-game presets, "game:structure"
+  function groupedOptions(games, selected, structures, tenGame) {
+    const ten = tenGame ? `<optgroup label="10-Game mix">${tenGame.map(t => `<option value="${t.game}:${t.structure}" ${selected === `${t.game}:${t.structure}` ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</optgroup>` : '';
     const groups = {};
     for (const [k, v] of Object.entries(games)) (groups[v.group] = groups[v.group] || []).push([k, v]);
-    return Object.entries(groups).map(([gname, list]) => `<optgroup label="${esc(gname)}">${list.map(([k, v]) =>
+    const variants = Object.entries(groups).map(([gname, list]) => `<optgroup label="${esc(gname)}">${list.map(([k, v]) =>
       `<option value="${k}" ${k === selected ? 'selected' : ''}>${esc(v.name)}${structures ? ` (${STRUCT_SHORT[structures[k]]})` : ''}</option>`).join('')}</optgroup>`).join('');
+    return ten + variants;
   }
 
   function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.remove('hidden'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.add('hidden'), 2500); }
@@ -33,20 +37,21 @@
 
   async function home() {
     $('#home').classList.remove('hidden');
-    const { games, structNames } = await (await fetch('/api/games')).json();
-    $('#cGame').innerHTML = groupedOptions(games, 'badugi');
+    const { games, structNames, tenGame } = await (await fetch('/api/games')).json();
+    $('#cGame').innerHTML = groupedOptions(games, 'badugi', null, tenGame);
     const setStruct = () => {
-      const def = games[$('#cGame').value].def;
-      $('#cStruct').innerHTML = Object.entries(structNames).map(([k, v]) => `<option value="${k}" ${k === def ? 'selected' : ''}>${v}</option>`).join('');
+      const [gid, preset] = $('#cGame').value.split(':');
+      const def = preset || games[gid].def;
+      $('#cStruct').innerHTML = Object.keys(structNames).map(k => `<option value="${k}" ${k === def ? 'selected' : ''}>${structLabel(structNames, k, 40)}</option>`).join('');
     };
     const desc = document.createElement('p'); desc.className = 'hint'; $('#cGame').closest('label').after(desc);
-    const sync = () => { setStruct(); desc.textContent = games[$('#cGame').value].desc || ''; };
+    const sync = () => { setStruct(); desc.textContent = games[$('#cGame').value.split(':')[0]].desc || ''; };
     $('#cGame').onchange = sync; sync();
     $('#createForm').addEventListener('submit', async e => {
       e.preventDefault();
       const f = new FormData(e.target);
       const r = await fetch('/api/create', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token, game: f.get('game'), structure: f.get('structure'), mode: f.get('mode'), sb: f.get('sb'), bb: f.get('bb') }) });
+        body: JSON.stringify({ token, game: f.get('game').split(':')[0], structure: f.get('structure'), mode: f.get('mode'), sb: f.get('sb'), bb: f.get('bb') }) });
       const j = await r.json();
       if (j.id) location.href = '/g/' + j.id;
     });
@@ -56,6 +61,7 @@
     $('#game').classList.remove('hidden');
     const socket = io();
     let S = null, offset = 0, panel = null, selected = new Set(), selKey = '', checkFold = false, lastHandNum = -1;
+    let pickerOpen = false, pickerFor = null;
     let chatSeen = 0, lastTurnKey = '', raiseAmt = null, raiseKey = '', chooseSel = null, choosingShown = null;
 
     socket.on('connect', () => socket.emit('join', { gameId: id, token }));
@@ -63,6 +69,18 @@
     socket.on('toast', toast);
     socket.on('state', st => { S = st; offset = st.now - Date.now(); render(); });
     const emit = (ev, data) => socket.emit(ev, data || {});
+    // chips vs big blinds display (per viewer)
+    let bbMode = store.get('ld_bb', '0') === '1';
+    const bbUnit = () => (S && S.hand ? S.hand.bb : S ? S.settings.bb : 1) || 1;
+    const fmt = n => { if (!bbMode) return String(n); const x = Math.round((n / bbUnit()) * 100) / 100; return `${x} BB`; };
+    const fmtSigned = n => (n > 0 ? '+' : n < 0 ? '−' : '') + fmt(Math.abs(n));
+    // server text marks chip amounts as \u0001<n>\u0002
+    const tx = str => esc(str).replace(/\u0001(\d+)\u0002/g, (_, n) => fmt(+n));
+    const toChips = v => (bbMode ? Math.round(Number(v) * bbUnit()) : Math.round(Number(v)));
+    const toShown = n => (bbMode ? Math.round((n / bbUnit()) * 100) / 100 : n);
+    const syncBbBtn = () => { $('#bbToggle').textContent = bbMode ? 'Show chips' : 'Show BB'; };
+    $('#bbToggle').onclick = () => { bbMode = !bbMode; store.set('ld_bb', bbMode ? '1' : '0'); syncBbBtn(); render(); };
+    syncBbBtn();
 
     $('#copyLink').onclick = () => {
       const url = location.origin + '/g/' + id;
@@ -104,7 +122,8 @@
     function modeText(st) {
       if (st.mode === 'rotate') return `Rotation (${st.rotation.length} games)`;
       if (st.mode === 'loser') return "Loser's choice";
-      return `${STRUCT_SHORT[st.structures[st.game]]} ${S.games[st.game].name}`;
+      const sk = st.structures[st.game];
+      return `${sk.endsWith('cap') ? `${STRUCT_SHORT[sk.replace('cap', '')]} ${st.capBB}BB cap` : STRUCT_SHORT[sk]} ${S.games[st.game].name}`;
     }
 
     function render() {
@@ -131,7 +150,7 @@
       // center
       if (h) {
         $('#phase').textContent = h.phase === 'done' ? `Hand #${h.num} · ${h.label}` : `${h.label} · ${h.roundName}`;
-        $('#pot').textContent = `Pot ${h.totalPot}`;
+        $('#pot').textContent = `Pot ${fmt(h.totalPot)}`;
         const row = b => `<div class="board-row">${b.map(c => cardHTML(c)).join('')}</div>`;
         $('#board').innerHTML = (h.board && h.board.length ? row(h.board) : '') + (h.board2 && h.board2.length ? row(h.board2) : '');
       } else { $('#phase').textContent = modeText(st); $('#pot').textContent = ''; $('#board').innerHTML = ''; }
@@ -139,12 +158,12 @@
       const seatedCount = S.seats.filter(Boolean).length;
       if (S.choosing) {
         const left = Math.max(0, Math.ceil((S.choosing.deadline - (Date.now() + offset)) / 1000));
-        msg = S.choosing.me ? `You lost the most, so you pick the next game (${left}s)` : `${S.choosing.name} lost the most and is picking the next game (${left}s)…`;
+        msg = S.choosing.me ? `You lost the most: press Pick next game (${left}s)` : `${S.choosing.name} lost the most and is picking the next game (${left}s)…`;
       } else if (!S.running) msg = S.isHost ? (seatedCount < 2 ? 'Take a seat and invite friends — you need two players' : 'Press Start game when everyone is seated') : 'Waiting for the host to start';
       else if (S.paused && (!h || h.phase === 'done')) msg = 'Game paused by host';
       else if (!h) msg = 'Waiting for at least two players with chips';
       else if (h.phase === 'done' && h.results) {
-        const w = h.results.winners.map(s => `${sname(s)} +${h.results.won[s]}`);
+        const w = h.results.winners.map(s => `${sname(s)} +${fmt(h.results.won[s])}`);
         msg = 'Winner: ' + w.join(', ');
       }
       $('#centerMsg').textContent = msg;
@@ -166,17 +185,18 @@
         if (s.inHand && s.cards && !s.me) {
           cards = s.cards.map((c, j) => cardHTML(c, isStud && !s.up[j] && c ? 'down-stud' : '')).join('');
         }
-        const sub = s.draws && s.draws.length ? `Drew ${s.draws.map(d => d || 'pat').join(' · ')}` : (s.sittingOut ? 'Sitting out' : (!s.connected ? 'Away' : (s.allIn && h && h.phase !== 'done' ? 'All in' : '')));
+        const sub = s.draws && s.draws.length ? `Drew ${s.draws.map(d => d || 'pat').join(' · ')}` : (s.sittingOut ? 'Sitting out' : (!s.connected ? 'Away' : (s.allIn && h && h.phase !== 'done' ? (s.capped ? 'Capped' : 'All in') : '')));
         const timer = turn && h.deadline ? `<div class="timer"><div data-deadline="${h.deadline}"></div></div>` : '';
-        const shown = h && h.phase === 'done' && h.results && h.results.names[i] ? `<div class="handname">${esc(h.results.names[i])}</div>` : '';
+        const showName = h && h.phase === 'done' ? ((h.results && h.results.names[i]) || h.shownNames[i]) : null;
+        const shown = showName ? `<div class="handname">${esc(showName)}</div>` : '';
         const many = s.cards && s.cards.length > 4;
         html += `<div class="seat ${turn ? 'turn' : ''} ${winner ? 'winner' : ''} ${s.folded ? 'folded' : ''} ${!s.connected || s.sittingOut ? 'away' : ''}" style="left:${p.x}%;top:${p.y}%">
           <div class="cards ${many ? 'many' : ''}">${cards}</div>
           <div class="plate"><div class="nm">${esc(s.name)}${s.host ? '<span class="host-tag">HOST</span>' : ''}</div>
-          <div class="stk">${s.stack}${s.pendingAddon ? ` <span style="color:var(--muted);font-size:11px">+${s.pendingAddon}</span>` : ''}</div>
+          <div class="stk">${fmt(s.stack)}${s.pendingAddon ? ` <span style="color:var(--muted);font-size:11px">+${fmt(s.pendingAddon)}</span>` : ''}</div>
           <div class="sub">${esc(sub)}</div>${timer}</div>
-          <div class="last">${esc(/^(Draws|Stands)/.test(s.last || '') ? '' : s.last || '')}</div>${shown}</div>`;
-        if (s.bet > 0) { const q = { x: 50 + (p.x - 50) * 0.58, y: 50 + (p.y - 50) * 0.5 }; html += `<div class="chip" style="left:${q.x}%;top:${q.y}%">${s.bet}</div>`; }
+          <div class="last">${tx(/^(Draws|Stands)/.test(s.last || '') ? '' : s.last || '')}</div>${shown}</div>`;
+        if (s.bet > 0) { const q = { x: 50 + (p.x - 50) * 0.58, y: 50 + (p.y - 50) * 0.5 }; html += `<div class="chip" style="left:${q.x}%;top:${q.y}%">${fmt(s.bet)}</div>`; }
         if (h && h.button === i && !isStud) { const q = { x: 50 + (p.x - 50) * 0.72 + 6, y: 50 + (p.y - 50) * 0.66 }; html += `<div class="dealer" style="left:${q.x}%;top:${q.y}%">D</div>`; }
       }
       $('#seats').innerHTML = html;
@@ -194,7 +214,7 @@
       if (!h || !h.actions) { el.innerHTML = ''; return; }
       const short = n => (n.length > 10 ? n.slice(0, 9) + '…' : n);
       el.innerHTML = h.actions.map((a, i) => {
-        const items = a.items.map(it => `${it.seat === null ? 'All' : esc(short(sname(it.seat)))} ${esc(it.text)}`).join(' · ');
+        const items = a.items.map(it => `${it.seat === null ? 'All' : esc(short(sname(it.seat)))} ${tx(it.text)}`).join(' · ');
         return `<div class="hl ${i === h.actions.length - 1 && h.phase !== 'done' ? 'cur' : ''}"><b>${esc(a.label)}</b>${items || '<span style="opacity:.6">—</span>'}</div>`;
       }).join('');
       el.scrollTop = el.scrollHeight;
@@ -220,6 +240,13 @@
       if (L && L.structure !== 'limit' && c.contains(document.activeElement) && document.activeElement.id === 'raiseNum') return;
       let html = '';
       if (S.isHost && !S.running) html += `<button class="btn primary act" id="startBtn">Start game</button>`;
+      if (S.choosing && S.choosing.me) {
+        const left = Math.max(0, Math.ceil((S.choosing.deadline - (Date.now() + offset)) / 1000));
+        html += `<div class="info">You lost the most this hand</div><div class="btns"><button class="btn act raise" id="pickBtn">Pick next game (<span id="pickLeft">${left}</span>s)</button></div>`;
+      }
+      if (h && h.phase === 'done' && s && s.inHand) {
+        html += `<div class="btns">${h.revealed.includes(me) ? '<button class="btn act" disabled>Hand shown</button>' : '<button class="btn act call" id="showBtn">Show hand</button>'}</div>`;
+      }
       if (L) {
         const key = `${h.num}-${h.betRound}-${L.currentBet}-${L.minTo}-${L.maxTo}`;
         if (key !== raiseKey) { raiseKey = key; raiseAmt = L.minTo; }
@@ -233,16 +260,16 @@
             <button class="btn" data-amt="${frac(0.5)}">½ Pot</button>
             <button class="btn" data-amt="${frac(0.75)}">¾ Pot</button>
             <button class="btn" data-amt="${potTo}">Pot</button>
-            ${L.structure === 'no' ? `<button class="btn" data-amt="${L.maxTo}">All in</button>` : ''}
+            ${L.structure === 'no' ? `<button class="btn" data-amt="${L.maxTo}">${L.capLimited ? 'Cap' : 'All in'}</button>` : ''}
             <input type="range" id="raiseRange" min="${L.minTo}" max="${L.maxTo}" value="${amt}">
-            <input type="number" id="raiseNum" min="${L.minTo}" max="${L.maxTo}" value="${amt}">
+            <input type="number" id="raiseNum" step="${bbMode ? 0.1 : 1}" min="${toShown(L.minTo)}" max="${toShown(L.maxTo)}" value="${toShown(amt)}">${bbMode ? '<span style="color:var(--muted)">BB</span>' : ''}
           </div>`;
         }
         html += `<div class="btns">
           ${L.fold ? `<button class="btn act fold" data-a="fold">Fold</button>` : ''}
-          ${L.check ? `<button class="btn act call" data-a="check">Check</button>` : `<button class="btn act call" data-a="call">${L.callLabel} ${L.callLabel === 'Bring in' ? L.call : L.call}${s && L.call >= s.stack ? ' (all in)' : ''}</button>`}
-          ${L.raise ? `<button class="btn act raise" id="raiseBtn">${L.raiseLabel} ${amt}${isAllIn ? ' (all in)' : ''}</button>` : ''}
-        </div><div class="info">${L.structure === 'pot' ? `Pot-limit max ${L.maxTo} · ` : ''}Shortcuts: F fold · C check/call · R ${L.raiseLabel.toLowerCase()}</div>`;
+          ${L.check ? `<button class="btn act call" data-a="check">Check</button>` : `<button class="btn act call" data-a="call">${L.callLabel} ${fmt(L.call)}${L.call >= L.eff ? (L.capLimited ? ' (cap)' : ' (all in)') : ''}</button>`}
+          ${L.raise ? `<button class="btn act raise" id="raiseBtn">${L.raiseLabel} ${fmt(amt)}${isAllIn ? (L.capLimited ? ' (cap)' : ' (all in)') : ''}</button>` : ''}
+        </div><div class="info">${L.structure === 'pot' ? `Pot-limit max ${fmt(L.maxTo)} · ` : ''}Shortcuts: F fold · C check/call · R ${L.raiseLabel.toLowerCase()}</div>`;
       } else if (isMyDraw()) {
         const n = selected.size, ex = h.drawExact;
         if (ex) html += `<div class="info">Pick exactly ${ex} card${ex > 1 ? 's' : ''} to throw away (${n}/${ex})</div><div class="btns">
@@ -261,49 +288,79 @@
       c.querySelectorAll('[data-a]').forEach(b => b.onclick = () => emit('action', { type: b.dataset.a }));
       const setAmt = v => {
         raiseAmt = clampRaise(v);
-        const rb = $('#raiseBtn'); if (rb) rb.textContent = `${L.raiseLabel} ${raiseAmt}${L.allIn !== undefined && raiseAmt >= L.allIn ? ' (all in)' : ''}`;
+        const rb = $('#raiseBtn'); if (rb) rb.textContent = `${L.raiseLabel} ${fmt(raiseAmt)}${L.allIn !== undefined && raiseAmt >= L.allIn ? (L.capLimited ? ' (cap)' : ' (all in)') : ''}`;
         if ($('#raiseRange')) $('#raiseRange').value = raiseAmt;
-        if ($('#raiseNum') && document.activeElement.id !== 'raiseNum') $('#raiseNum').value = raiseAmt;
+        if ($('#raiseNum') && document.activeElement.id !== 'raiseNum') $('#raiseNum').value = toShown(raiseAmt);
       };
       c.querySelectorAll('[data-amt]').forEach(b => b.onclick = () => setAmt(+b.dataset.amt));
       if ($('#raiseRange')) $('#raiseRange').oninput = e => setAmt(+e.target.value);
-      if ($('#raiseNum')) { $('#raiseNum').oninput = e => { raiseAmt = +e.target.value; const rb = $('#raiseBtn'); if (rb) rb.textContent = `${L.raiseLabel} ${clampRaise(raiseAmt)}`; }; $('#raiseNum').onkeydown = e => { if (e.key === 'Enter') sendRaise(); }; }
+      if ($('#raiseNum')) { $('#raiseNum').oninput = e => { raiseAmt = toChips(e.target.value); const rb = $('#raiseBtn'); if (rb) rb.textContent = `${L.raiseLabel} ${fmt(clampRaise(raiseAmt))}`; if ($('#raiseRange')) $('#raiseRange').value = clampRaise(raiseAmt); }; $('#raiseNum').onkeydown = e => { if (e.key === 'Enter') sendRaise(); }; }
       if ($('#raiseBtn')) $('#raiseBtn').onclick = sendRaise;
       if ($('#drawBtn')) $('#drawBtn').onclick = sendDraw;
       if ($('#startBtn')) $('#startBtn').onclick = () => emit('start');
+      if ($('#showBtn')) $('#showBtn').onclick = () => emit('showHand');
+      if ($('#pickBtn')) $('#pickBtn').onclick = () => { pickerOpen = true; renderChooser(); };
       if ($('#cfBox')) $('#cfBox').onchange = e => { checkFold = e.target.checked; };
       if ($('#cancelReq')) $('#cancelReq').onclick = () => { const r = S.requests.find(r => r.type === 'seat'); if (r) emit('cancelRequest', { id: r.id }); };
     }
 
-    // Loser's choice picker
+    // Loser's choice picker: 10-game presets on top, then every game by variant, with search.
     function renderChooser() {
       const ch = S.choosing;
-      const mine = ch && ch.me;
-      if (!mine) {
-        if (choosingShown) { $('#modal').classList.add('hidden'); choosingShown = null; }
+      if (ch && ch.me && pickerFor !== ch.deadline) { pickerFor = ch.deadline; pickerOpen = false; }
+      if (!(ch && ch.me) || !pickerOpen) {
+        if (choosingShown) { $('#modal').classList.add('hidden'); $('#modalCard').classList.remove('wide'); choosingShown = null; }
         return;
       }
       if (choosingShown === ch.deadline) return; // already open
       choosingShown = ch.deadline;
-      const st = S.settings;
-      const cur = S.hand ? S.hand.game : st.game;
-      chooseSel = cur;
+      const st = S.settings, h = S.hand;
+      chooseSel = { game: h ? h.game : st.game, structure: h ? h.structure : st.structures[st.game] };
       const groups = {};
       for (const [k, v] of Object.entries(S.games)) (groups[v.group] = groups[v.group] || []).push([k, v]);
+      const last = h && h.results ? `Last hand: ${h.results.winners.map(w => `${esc(sname(w))} won ${fmt(h.results.won[w])}${h.results.names[w] ? ` with ${esc(h.results.names[w])}` : ''}`).join('; ')}` : '';
       const card = $('#modalCard');
       card.classList.add('wide');
       card.innerHTML = `<h3>You lost the most. Pick the next game.</h3>
-        <div class="choose-grid">${Object.entries(groups).map(([gn, list]) => `<div class="grp">${esc(gn)}</div>` + list.map(([k, v]) => `<button type="button" class="g ${k === cur ? 'sel' : ''}" data-g="${k}" title="${esc(v.desc || '')}">${esc(v.name)}</button>`).join('')).join('')}</div>
+        ${last ? `<div class="hint" style="margin-bottom:8px">${last}</div>` : ''}
+        <input id="chSearch" placeholder="Search games (e.g. razz, omaha, badugi, 2-7)" autocomplete="off">
+        <div class="choose-grid" id="chGrid">
+          <div class="grp">10-Game mix</div>
+          ${S.tenGame.map(t => `<button type="button" class="g" data-g="${t.game}" data-st="${t.structure}" data-q="${esc((t.name + ' ' + S.games[t.game].name + ' 10-game ' + S.games[t.game].group).toLowerCase())}" title="${esc(S.games[t.game].desc || '')}">${esc(t.name)}</button>`).join('')}
+          ${Object.entries(groups).map(([gn, list]) => `<div class="grp">${esc(gn)}</div>` + list.map(([k, v]) => `<button type="button" class="g" data-g="${k}" data-q="${esc((v.name + ' ' + gn + ' ' + (v.desc || '')).toLowerCase())}" title="${esc(v.desc || '')}">${esc(v.name)}</button>`).join('')).join('')}
+          <div class="grp hidden" id="chNone">No games match.</div>
+        </div>
         <div class="hint" id="chDesc" style="min-height:34px"></div>
-        <label>Betting <select id="chStruct">${Object.entries(S.structNames).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
-        <button class="btn primary wide" id="chGo">Deal it</button>`;
-      const syncStruct = () => { $('#chStruct').value = st.structures[chooseSel]; $('#chDesc').textContent = S.games[chooseSel].desc || ''; };
-      syncStruct();
-      card.querySelectorAll('[data-g]').forEach(b => b.onclick = () => {
-        chooseSel = b.dataset.g; card.querySelectorAll('[data-g]').forEach(x => x.classList.toggle('sel', x === b)); syncStruct();
+        <label>Betting <select id="chStruct">${Object.keys(S.structNames).map(k => `<option value="${k}">${structLabel(S.structNames, k, st.capBB)}</option>`).join('')}</select></label>
+        <div class="row"><button type="button" class="btn" id="chBack">Back to table</button><button class="btn primary" id="chGo">Deal it</button></div>`;
+      const grid = $('#chGrid');
+      const mark = () => {
+        grid.querySelectorAll('[data-g]').forEach(x => x.classList.toggle('sel', x.dataset.g === chooseSel.game && (!x.dataset.st || x.dataset.st === chooseSel.structure) && (x.dataset.st || !grid.querySelector(`[data-g="${chooseSel.game}"][data-st="${chooseSel.structure}"]`))));
+        $('#chStruct').value = chooseSel.structure;
+        $('#chDesc').textContent = S.games[chooseSel.game].desc || '';
+      };
+      mark();
+      grid.querySelectorAll('[data-g]').forEach(b => b.onclick = () => {
+        chooseSel = { game: b.dataset.g, structure: b.dataset.st || st.structures[b.dataset.g] };
+        mark();
       });
-      $('#chGo').onclick = () => { emit('chooseGame', { game: chooseSel, structure: $('#chStruct').value }); $('#modal').classList.add('hidden'); card.classList.remove('wide'); };
+      $('#chStruct').onchange = e => { chooseSel.structure = e.target.value; mark(); };
+      $('#chSearch').oninput = e => {
+        const words = e.target.value.toLowerCase().split(/\s+/).filter(Boolean);
+        let any = false;
+        grid.querySelectorAll('[data-g]').forEach(b => { const hit = words.every(w => b.dataset.q.includes(w)); b.classList.toggle('hidden', !hit); any = any || hit; });
+        grid.querySelectorAll('.grp:not(#chNone)').forEach(gEl => {
+          let n = gEl.nextElementSibling, vis = false;
+          while (n && !n.classList.contains('grp')) { if (!n.classList.contains('hidden')) vis = true; n = n.nextElementSibling; }
+          gEl.classList.toggle('hidden', !vis);
+        });
+        $('#chNone').classList.toggle('hidden', any);
+      };
+      $('#chSearch').onkeydown = e => { if (e.key === 'Enter') { const first = grid.querySelector('[data-g]:not(.hidden)'); if (first) first.click(); } };
+      $('#chBack').onclick = () => { pickerOpen = false; renderChooser(); };
+      $('#chGo').onclick = () => { pickerOpen = false; emit('chooseGame', { game: chooseSel.game, structure: $('#chStruct').value }); $('#modal').classList.add('hidden'); card.classList.remove('wide'); };
       $('#modal').classList.remove('hidden');
+      setTimeout(() => $('#chSearch').focus(), 50);
     }
 
     function renderPanel() {
@@ -320,13 +377,13 @@
       let html = '';
       if (panel === 'log') {
         $('#panelTitle').textContent = 'Hand log';
-        html = S.log.map(l => `<div class="log-line ${l.text.startsWith('—') ? 'hand' : ''}">${esc(l.text)}</div>`).join('') || '<div class="log-line">Nothing yet.</div>';
+        html = S.log.map(l => `<div class="log-line ${l.text.startsWith('—') ? 'hand' : ''}">${tx(l.text)}</div>`).join('') || '<div class="log-line">Nothing yet.</div>';
       } else if (panel === 'chat') {
         $('#panelTitle').textContent = 'Chat';
         html = S.chat.map(m => `<div class="chat-line"><b>${esc(m.name)}:</b> ${esc(m.text)}</div>`).join('') || '<div class="log-line">No messages yet.</div>';
       } else if (panel === 'ledger') {
         $('#panelTitle').textContent = 'Ledger';
-        html = S.ledger.length ? `<table class="ledger"><tr><th>Player</th><th>Buy-in</th><th>Out</th><th>Stack</th><th>Net</th></tr>${S.ledger.map(l => `<tr><td>${esc(l.name)}${l.seated ? '' : ' <span style="color:var(--muted)">(left)</span>'}</td><td>${l.buyIn}</td><td>${l.cashOut}</td><td>${l.stack}</td><td class="${l.net > 0 ? 'pos' : l.net < 0 ? 'neg' : ''}">${l.net > 0 ? '+' : ''}${l.net}</td></tr>`).join('')}</table>` : '<div class="log-line">No buy-ins yet.</div>';
+        html = S.ledger.length ? `<table class="ledger"><tr><th>Player</th><th>Buy-in</th><th>Out</th><th>Stack</th><th>Net</th></tr>${S.ledger.map(l => `<tr><td>${esc(l.name)}${l.seated ? '' : ' <span style="color:var(--muted)">(left)</span>'}</td><td>${fmt(l.buyIn)}</td><td>${fmt(l.cashOut)}</td><td>${fmt(l.stack)}</td><td class="${l.net > 0 ? 'pos' : l.net < 0 ? 'neg' : ''}">${fmtSigned(l.net)}</td></tr>`).join('')}</table>` : '<div class="log-line">No buy-ins yet.</div>';
       } else if (panel === 'options') {
         $('#panelTitle').textContent = 'Options';
         const s = S.mySeat >= 0 ? S.seats[S.mySeat] : null;
@@ -335,6 +392,7 @@
           <label class="check"><input type="radio" name="deck" value="four" ${deck === 'four' ? 'checked' : ''}> Four-color suits</label>
           <label class="check"><input type="radio" name="deck" value="fill" ${deck === 'fill' ? 'checked' : ''}> Four-color filled cards</label>
           <label class="check"><input type="radio" name="deck" value="two" ${deck === 'two' ? 'checked' : ''}> Classic two-color</label>`;
+        html += `<h4>Amounts</h4><label class="check"><input type="checkbox" id="bbBox" ${bbMode ? 'checked' : ''}> Show stacks, bets and pots in big blinds</label>`;
         if (s) html += `<h4>My seat</h4>
           <label class="check"><input type="checkbox" id="sitOutBox" ${s.sittingOut ? 'checked' : ''}> Sit out next hands</label>
           <div class="prow" style="margin-top:10px"><span class="pn">Add chips</span><input type="number" id="addAmt" min="1" placeholder="amount"><button class="btn small" id="addBtn">Request</button></div>
@@ -353,13 +411,17 @@
             <option value="fixed" ${st.mode === 'fixed' ? 'selected' : ''}>Same game every hand</option>
             <option value="loser" ${st.mode === 'loser' ? 'selected' : ''}>Loser's choice</option>
             <option value="rotate" ${st.mode === 'rotate' ? 'selected' : ''}>Rotate each orbit</option></select></label>
-          <label id="gameLbl">${st.mode === 'loser' ? 'Starting game' : 'Game'} <select id="sGame">${groupedOptions(S.games, st.game, st.structures)}</select></label>
+          <label id="gameLbl">${st.mode === 'loser' ? 'Starting game' : 'Game'} <select id="sGame">${groupedOptions(S.games, st.game, st.structures, S.tenGame)}</select></label>
           <div class="row"><label>Small blind <input type="number" id="sSb" value="${st.sb}" min="1"></label><label>Big blind <input type="number" id="sBb" value="${st.bb}" min="1"></label></div>
           <div class="row"><label>Stud ante <input type="number" id="sAnte" value="${st.ante}" min="0"></label><label>Stud bring-in <input type="number" id="sBring" value="${st.bringIn}" min="1"></label></div>
+          <label>Cap for capped pot-limit / no-limit, in big blinds <input type="number" id="sCap" value="${st.capBB}" min="1"></label>
           <div class="row"><label>Turn timer, s (0 = off) <input type="number" id="sTimer" value="${st.turnTime}" min="0" max="600"></label><label>Pick timer, s <input type="number" id="sChoose" value="${st.chooseTime}" min="5" max="300"></label></div>
           <h4>Betting structure per game${st.mode === 'rotate' ? ' · tick games to rotate' : ''}</h4>
-          ${st.mode === 'rotate' ? '<div style="margin-bottom:6px"><button class="btn small" id="rotAll">All</button> <button class="btn small" id="rotNone">None</button></div>' : ''}
-          ${Object.entries(S.games).map(([k, v]) => `<div class="struct-row">${st.mode === 'rotate' ? `<input type="checkbox" data-rot="${k}" ${st.rotation.includes(k) ? 'checked' : ''}>` : ''}<span title="${esc(v.desc || '')}">${esc(v.name)}</span><select data-struct="${k}">${Object.entries(S.structNames).map(([sk, sv]) => `<option value="${sk}" ${st.structures[k] === sk ? 'selected' : ''}>${sv}</option>`).join('')}</select></div>`).join('')}
+          ${st.mode === 'rotate' ? `<div style="margin-bottom:6px"><button class="btn small" id="rotTen">10-Game</button> <button class="btn small" id="rotAll">All</button> <button class="btn small" id="rotNone">None</button></div>
+            <div class="grp-h">10-Game mix</div>
+            ${S.tenGame.map(t => `<div class="struct-row"><input type="checkbox" data-rot="${t.game}:${t.structure}" ${st.rotation.includes(`${t.game}:${t.structure}`) ? 'checked' : ''}><span>${esc(t.name)}</span></div>`).join('')}
+            <div class="grp-h">All games</div>` : ''}
+          ${Object.entries(S.games).map(([k, v]) => `<div class="struct-row">${st.mode === 'rotate' ? `<input type="checkbox" data-rot="${k}" ${st.rotation.includes(k) ? 'checked' : ''}>` : ''}<span title="${esc(v.desc || '')}">${esc(v.name)}</span><select data-struct="${k}">${Object.keys(S.structNames).map(sk => `<option value="${sk}" ${st.structures[k] === sk ? 'selected' : ''}>${structLabel(S.structNames, sk, st.capBB)}</option>`).join('')}</select></div>`).join('')}
           <button class="btn primary small" id="sSave" style="margin-top:8px">Save settings</button>
           <h4>Players</h4>` +
           (S.seats.map((s, i) => s ? `<div class="prow"><span class="pn">${i + 1}. ${esc(s.name)}</span><input type="number" min="0" data-stackin="${i}" value="${s.stack}"><button class="btn small" data-setstack="${i}">Set</button><button class="btn small" data-kick="${i}">Remove</button></div>` : '').join('') || '<div class="log-line">Nobody seated.</div>');
@@ -373,6 +435,7 @@
       if (panel === 'host') body.querySelectorAll('select, input').forEach(el => el.addEventListener('change', () => { if (!el.dataset.stackin) body.dataset.dirty = '1'; }));
       if (q('#sMode')) q('#sMode').onchange = () => { body.dataset.dirty = ''; emitSettings(); };
       body.querySelectorAll('input[name=deck]').forEach(r => r.onchange = () => { store.set('ld_deck', r.value); document.body.classList.toggle('two-color', r.value === 'two'); document.body.classList.toggle('four-fill', r.value === 'fill'); });
+      if (q('#bbBox')) q('#bbBox').onchange = e => { bbMode = e.target.checked; store.set('ld_bb', bbMode ? '1' : '0'); syncBbBtn(); render(); };
       if (q('#sitOutBox')) q('#sitOutBox').onchange = e => emit('sitOut', { value: e.target.checked });
       if (q('#addBtn')) q('#addBtn').onclick = () => { const v = +q('#addAmt').value; if (v > 0) { emit('requestAddon', { amount: v }); toast(S.isHost ? 'Chips added' : 'Requested; waiting for the host'); } };
       if (q('#leaveBtn')) q('#leaveBtn').onclick = () => { if (confirm('Leave your seat? If you are in a hand, you will fold.')) emit('leave'); };
@@ -382,9 +445,12 @@
         const structures = {}; body.querySelectorAll('[data-struct]').forEach(s => structures[s.dataset.struct] = s.value);
         const rotEls = body.querySelectorAll('[data-rot]');
         const rotation = rotEls.length ? [...rotEls].filter(x => x.checked).map(x => x.dataset.rot) : undefined;
-        emit('settings', { mode: q('#sMode').value, game: q('#sGame').value, structures, rotation, sb: q('#sSb').value, bb: q('#sBb').value,
+        const [gsel, gpreset] = q('#sGame').value.split(':');
+        if (gpreset) structures[gsel] = gpreset;
+        emit('settings', { mode: q('#sMode').value, game: gsel, structures, rotation, capBB: q('#sCap').value, sb: q('#sSb').value, bb: q('#sBb').value,
           ante: q('#sAnte').value, bringIn: q('#sBring').value, turnTime: q('#sTimer').value, chooseTime: q('#sChoose').value });
       }
+      if (q('#rotTen')) q('#rotTen').onclick = () => { body.querySelectorAll('[data-rot]').forEach(x => x.checked = x.dataset.rot.includes(':')); body.dataset.dirty = '1'; };
       if (q('#rotAll')) q('#rotAll').onclick = () => { body.querySelectorAll('[data-rot]').forEach(x => x.checked = true); body.dataset.dirty = '1'; };
       if (q('#rotNone')) q('#rotNone').onclick = () => { body.querySelectorAll('[data-rot]').forEach(x => x.checked = false); body.dataset.dirty = '1'; };
       if (q('#sSave')) q('#sSave').onclick = () => { emitSettings(); body.dataset.dirty = ''; toast('Saved; applies from the next hand'); };
@@ -423,6 +489,6 @@
       });
       requestAnimationFrame(tick);
     })();
-    setInterval(() => { if (S && S.choosing) { const msgEl = $('#centerMsg'); const left = Math.max(0, Math.ceil((S.choosing.deadline - (Date.now() + offset)) / 1000)); msgEl.textContent = msgEl.textContent.replace(/\(\d+s\)/, `(${left}s)`); } }, 500);
+    setInterval(() => { if (S && S.choosing) { const msgEl = $('#centerMsg'); const left = Math.max(0, Math.ceil((S.choosing.deadline - (Date.now() + offset)) / 1000)); msgEl.textContent = msgEl.textContent.replace(/\(\d+s\)/, `(${left}s)`); if ($('#pickLeft')) $('#pickLeft').textContent = left; } }, 500);
   }
 })();

@@ -4,7 +4,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { Server } = require('socket.io');
 const E = require('./engine');
-const { GAMES, FAMILIES, DIMS, STRUCT_NAMES, STRUCT_SHORT } = E;
+const { GAMES, FAMILIES, DIMS, STRUCT_NAMES, STRUCT_SHORT, TEN_GAME } = E;
 
 const PORT = process.env.PORT || 3000;
 const MAX_SEATS = 8;
@@ -23,7 +23,11 @@ const rid = n => crypto.randomBytes(n * 2).toString('base64').replace(/[^A-Za-z0
 const int = (v, lo, hi) => { v = Math.floor(Number(v)); return Number.isFinite(v) && v >= lo && v <= hi ? v : null; };
 const clean = (s, n) => String(s ?? '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, n);
 const defaultStructures = () => Object.fromEntries(Object.entries(GAMES).map(([k, v]) => [k, v.def]));
-const gameLabel = (id, st) => `${STRUCT_SHORT[st]} ${GAMES[id].name}`;
+const capOf = st => (st.endsWith('cap') ? st : null);
+const structName = (st, capBB) => (capOf(st) ? `${STRUCT_NAMES[st.replace('cap', '')]}, ${capBB} BB cap` : STRUCT_NAMES[st]);
+const gameLabel = (id, st, capBB) => `${capOf(st) ? `${STRUCT_SHORT[st.replace('cap', '')]} ${capBB}BB cap` : STRUCT_SHORT[st]} ${GAMES[id].name}`;
+// rotation entries are "game" (use the table's structure for it) or "game:structure"
+const parseEntry = (e, structures) => { const [game, st] = String(e).split(':'); return GAMES[game] ? { game, structure: STRUCT_NAMES[st] ? st : structures[game] } : null; };
 
 // ---------- HTTP ----------
 app.post('/api/create', (req, res) => {
@@ -42,7 +46,7 @@ app.post('/api/create', (req, res) => {
     settings: {
       game, mode, structures, sb, bb,
       ante: Math.max(1, Math.round(bb / 10)), bringIn: Math.max(1, Math.round(bb / 4)),
-      turnTime: 0, chooseTime: 30, rotation: ['badugi', 'td27', 'stud', 'razz', 'plo8'],
+      turnTime: 0, chooseTime: 30, capBB: 40, rotation: TEN_GAME.map(t => `${t.game}:${t.structure}`),
     },
     seats: Array(MAX_SEATS).fill(null),
     requests: [], ledger: {}, log: [], chat: [],
@@ -54,7 +58,7 @@ app.post('/api/create', (req, res) => {
 });
 app.get('/api/games', (req, res) => res.json({
   games: Object.fromEntries(Object.entries(GAMES).map(([k, v]) => [k, { name: v.name, group: v.group, def: v.def, desc: v.desc }])),
-  structNames: STRUCT_NAMES,
+  structNames: STRUCT_NAMES, tenGame: TEN_GAME,
 }));
 app.get('/g/:id', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 
@@ -88,16 +92,22 @@ const betSize = h => (h.betRound < fam(h).bigFrom ? h.bb : h.bb * 2);
 
 function put(g, h, seat, amt, isBet = true) {
   const st = g.seats[seat], p = h.ps[seat];
-  const a = Math.max(0, Math.min(amt, st.stack));
+  const a = Math.max(0, Math.min(amt, effStack(g, h, seat)));
   st.stack -= a; p.total += a;
   if (isBet) p.bet += a;
-  if (st.stack === 0) p.allIn = true;
+  if (st.stack === 0 || (h.capChips && p.total >= h.capChips)) { p.allIn = true; p.capped = st.stack > 0; }
   return a;
+}
+// Chips a player can still put in this hand: stack, limited by the cap in capped big-bet games.
+function effStack(g, h, seat) {
+  const st = g.seats[seat], p = h.ps[seat];
+  return h.capChips ? Math.max(0, Math.min(st.stack, h.capChips - p.total)) : st.stack;
 }
 function drawCard(h) {
   if (!h.deck.length && h.muck.length) { h.deck = E.shuffle(h.muck); h.muck = []; h.reshuffled = true; }
   return h.deck.pop() || null;
 }
+const C = n => `\u0001${n}\u0002`; // tags a chip amount for client-side chips/BB display
 function hist(h, seat, text) {
   const cur = h.actions[h.actions.length - 1];
   if (cur) cur.items.push({ seat, text });
@@ -112,8 +122,7 @@ function pickGame(g, eligCount) {
     if (r.left === null) { r.idx = r.idx % s.rotation.length; r.left = eligCount; }
     else if (r.left <= 0) { r.idx = (r.idx + 1) % s.rotation.length; r.left = eligCount; }
     r.left--;
-    const id = s.rotation[r.idx];
-    return { game: id, structure: s.structures[id] };
+    return parseEntry(s.rotation[r.idx], s.structures) || { game: s.game, structure: s.structures[s.game] };
   }
   if (s.mode === 'loser' && g.lastGame) return g.lastGame;
   return { game: s.game, structure: s.structures[s.game] };
@@ -140,7 +149,7 @@ function startHand(g) {
   const order = [...elig.slice(bi + 1), ...elig.slice(0, bi + 1)]; // left of button ... button
   const st = g.settings;
   const h = {
-    num: ++g.handNum, game, structure, sb: st.sb, bb: st.bb, ante: st.ante, bringIn: Math.min(st.bringIn, st.bb),
+    num: ++g.handNum, game, structure, betType: structure.replace('cap', ''), capChips: capOf(structure) ? st.capBB * st.bb : 0, capBB: st.capBB, sb: st.sb, bb: st.bb, ante: st.ante, bringIn: Math.min(st.bringIn, st.bb),
     deck: E.newDeck(!!G.short), muck: [], board: [], board2: G.boards === 2 ? [] : null, ps: {}, order, button: g.button, drawMode: null,
     stepIdx: 0, betRound: 0, drawRound: 0, phase: 'bet', currentBet: 0, lastRaise: st.bb, betsCount: 0,
     toAct: null, bringInPending: false, deadline: null, results: null, reveal: {}, actions: [],
@@ -148,7 +157,7 @@ function startHand(g) {
   g.hand = h;
   for (const s of order) h.ps[s] = { cards: [], up: [], folded: false, allIn: false, bet: 0, total: 0, acted: false, raiseClosed: false, draws: [], last: '', justDrew: [], doneStep: -1 };
   const deal = (s, up) => { h.ps[s].cards.push(h.deck.pop()); h.ps[s].up.push(up); };
-  log(g, `— Hand #${h.num}: ${STRUCT_NAMES[structure]} ${G.name}, ${F.blinds ? `blinds ${h.sb}/${h.bb}` : `ante ${h.ante}, bring-in ${h.bringIn}, bets ${h.bb}/${h.bb * 2}`}`);
+  log(g, `— Hand #${h.num}: ${structName(structure, st.capBB)} ${G.name}, ${F.blinds ? `blinds ${C(h.sb)}/${C(h.bb)}` : `ante ${C(h.ante)}, bring-in ${C(h.bringIn)}, bets ${C(h.bb)}/${C(h.bb * 2)}`}`);
   h.actions.push({ label: F.rounds[0], items: [] });
   for (const step of G.pre || []) dealStep(g, h, step);
 
@@ -158,17 +167,17 @@ function startHand(g) {
     const sbSeat = headsUp ? g.button : order[0];
     const bbSeat = headsUp ? order[0] : order[1];
     h.sbSeat = sbSeat; h.bbSeat = bbSeat;
-    put(g, h, sbSeat, h.sb); h.ps[sbSeat].last = `SB ${h.ps[sbSeat].bet}`;
-    put(g, h, bbSeat, h.bb); h.ps[bbSeat].last = `BB ${h.ps[bbSeat].bet}`;
-    hist(h, sbSeat, `SB ${h.ps[sbSeat].bet}`); hist(h, bbSeat, `BB ${h.ps[bbSeat].bet}`);
-    log(g, `${nameOf(g, sbSeat)} posts small blind ${h.ps[sbSeat].bet}; ${nameOf(g, bbSeat)} posts big blind ${h.ps[bbSeat].bet}`);
+    put(g, h, sbSeat, h.sb); h.ps[sbSeat].last = `SB ${C(h.ps[sbSeat].bet)}`;
+    put(g, h, bbSeat, h.bb); h.ps[bbSeat].last = `BB ${C(h.ps[bbSeat].bet)}`;
+    hist(h, sbSeat, `SB ${C(h.ps[sbSeat].bet)}`); hist(h, bbSeat, `BB ${C(h.ps[bbSeat].bet)}`);
+    log(g, `${nameOf(g, sbSeat)} posts small blind ${C(h.ps[sbSeat].bet)}; ${nameOf(g, bbSeat)} posts big blind ${C(h.ps[bbSeat].bet)}`);
     h.currentBet = h.bb; h.betsCount = 1;
     h.toAct = nextActor(h, bbSeat);
   } else { // stud
     for (const kind of F.deal) for (const s of order) deal(s, kind === 'up');
     for (const s of order) put(g, h, s, h.ante, false);
-    log(g, `Everyone antes ${h.ante}`);
-    hist(h, null, `antes ${h.ante}`);
+    log(g, `Everyone antes ${C(h.ante)}`);
+    hist(h, null, `antes ${C(h.ante)}`);
     const bis = bringInSeat(h);
     if (bis !== null) { h.bringInPending = true; h.toAct = bis; }
     else h.toAct = nextActor(h, order[order.length - 1]);
@@ -233,31 +242,33 @@ function legal(g, seat) {
   const h = g.hand;
   if (!h || h.phase !== 'bet' || h.toAct !== seat) return null;
   const p = h.ps[seat], st = g.seats[seat];
-  const S = h.structure, bs = betSize(h);
-  const maxAll = p.bet + st.stack;
+  const S = h.betType, bs = betSize(h);
+  const eff = effStack(g, h, seat);
+  const maxAll = p.bet + eff;
+  const capLimited = eff < st.stack;
   const pot = potTotal(h);
   const others = canAct(h).filter(s => s !== seat).length > 0;
   if (h.bringInPending) {
     const minTo = Math.min(S === 'limit' ? bs : h.bb, maxAll);
     const maxTo = S === 'limit' ? minTo : S === 'no' ? maxAll : Math.min(maxAll, Math.max(minTo, pot + h.bb));
     return {
-      structure: S, fold: false, check: false, call: Math.min(h.bringIn, st.stack), callLabel: 'Bring in',
-      raise: st.stack > h.bringIn, minTo, maxTo, raiseLabel: 'Complete', pot, toCall: 0, currentBet: 0, myBet: p.bet,
+      structure: S, fold: false, check: false, call: Math.min(h.bringIn, eff), callLabel: 'Bring in', capLimited, eff,
+      raise: eff > h.bringIn, minTo, maxTo, raiseLabel: 'Complete', pot, toCall: 0, currentBet: 0, myBet: p.bet,
     };
   }
   const toCallFull = h.currentBet - p.bet;
-  const toCall = Math.min(toCallFull, st.stack);
+  const toCall = Math.min(toCallFull, eff);
   const base = S === 'limit' ? bs : h.bb;
   const fullMin = h.currentBet < base ? base : h.currentBet + (S === 'limit' ? bs : h.lastRaise);
   const capped = S === 'limit' && live(h).length > 2 && h.betsCount >= CAP;
-  const canRaise = !p.raiseClosed && !capped && st.stack > toCallFull && others;
+  const canRaise = !p.raiseClosed && !capped && eff > toCallFull && others;
   const minTo = Math.min(fullMin, maxAll);
   let maxTo = maxAll;
   if (S === 'limit') maxTo = minTo;
   else if (S === 'pot') maxTo = Math.min(maxAll, Math.max(minTo, h.currentBet + pot + toCallFull));
   const isStudComplete = isStudFam(h) && h.betRound === 0 && h.currentBet < h.bb;
   return {
-    structure: S, fold: toCall > 0, check: toCall === 0, call: toCall > 0 ? toCall : 0, callLabel: 'Call',
+    structure: S, fold: toCall > 0, check: toCall === 0, call: toCall > 0 ? toCall : 0, callLabel: 'Call', capLimited, eff,
     raise: canRaise, minTo, maxTo, fullMin, pot, toCall: toCallFull, currentBet: h.currentBet, myBet: p.bet,
     raiseLabel: isStudComplete ? 'Complete' : h.currentBet === 0 ? 'Bet' : 'Raise to',
     allIn: maxAll,
@@ -268,20 +279,20 @@ function doAction(g, seat, type, amount) {
   const h = g.hand, L = legal(g, seat);
   if (!L) return;
   const p = h.ps[seat], who = nameOf(g, seat);
-  const ai = () => (p.allIn ? ' (all in)' : '');
+  const ai = () => (p.allIn ? (p.capped ? ' (capped)' : ' (all in)') : '');
   if (h.bringInPending) {
     if (type === 'call') {
       put(g, h, seat, L.call);
       h.currentBet = p.bet;
-      p.last = `Bring-in ${p.bet}${ai()}`; hist(h, seat, `bring-in ${p.bet}`);
-      log(g, `${who} brings in for ${p.bet}${ai()}`);
+      p.last = `Bring-in ${C(p.bet)}${ai()}`; hist(h, seat, `bring-in ${C(p.bet)}`);
+      log(g, `${who} brings in for ${C(p.bet)}${ai()}`);
     } else if (type === 'raise' && L.raise) {
       let to = L.structure === 'limit' ? L.minTo : int(amount, L.minTo, L.maxTo);
       if (to === null) return;
       put(g, h, seat, to - p.bet);
       h.currentBet = p.bet; h.betsCount = 1; h.lastRaise = Math.max(h.bb, p.bet);
-      p.last = `Complete ${p.bet}${ai()}`; hist(h, seat, `completes ${p.bet}${ai()}`);
-      log(g, `${who} completes to ${p.bet}${ai()}`);
+      p.last = `Complete ${C(p.bet)}${ai()}`; hist(h, seat, `completes ${C(p.bet)}${ai()}`);
+      log(g, `${who} completes to ${C(p.bet)}${ai()}`);
     } else return;
     h.bringInPending = false;
     p.acted = true;
@@ -295,8 +306,8 @@ function doAction(g, seat, type, amount) {
   } else if (type === 'call') {
     if (!L.call) return;
     put(g, h, seat, L.call);
-    p.last = `Call ${p.bet}${ai()}`; hist(h, seat, `call ${p.bet}${ai()}`);
-    log(g, `${who} calls ${L.call}${ai()}`);
+    p.last = `Call ${C(p.bet)}${ai()}`; hist(h, seat, `call ${C(p.bet)}${ai()}`);
+    log(g, `${who} calls ${C(L.call)}${ai()}`);
   } else if (type === 'raise') {
     if (!L.raise) return;
     let to = L.structure === 'limit' ? L.minTo : int(amount, 0, 1e12);
@@ -314,8 +325,8 @@ function doAction(g, seat, type, amount) {
     }
     h.currentBet = Math.max(old, p.bet);
     const verb = word === 'Bet' ? 'bet' : word === 'Complete' ? 'complete' : 'raise';
-    p.last = `${word} ${p.bet}${ai()}`; hist(h, seat, `${verb} ${p.bet}${ai()}`);
-    log(g, `${who} ${word === 'Bet' ? 'bets' : word === 'Complete' ? 'completes to' : 'raises to'} ${p.bet}${ai()}`);
+    p.last = `${word} ${C(p.bet)}${ai()}`; hist(h, seat, `${verb} ${C(p.bet)}${ai()}`);
+    log(g, `${who} ${word === 'Bet' ? 'bets' : word === 'Complete' ? 'completes to' : 'raises to'} ${C(p.bet)}${ai()}`);
   } else return;
   p.acted = true;
   afterAction(g, seat);
@@ -347,7 +358,7 @@ function runSteps(g) {
       for (const s of live(h)) if (!/^(Draws|Stands|Fold|Discards)/.test(h.ps[s].last)) h.ps[s].last = '';
       h.toAct = firstToAct(h);
       if (h.toAct !== null && !roundDone(h)) {
-        log(g, `${F.rounds[h.betRound]} — pot ${potTotal(h)}${h.structure === 'limit' ? ` (${betSize(h)} bets)` : ''}`);
+        log(g, `${F.rounds[h.betRound]} — pot ${C(potTotal(h))}${h.betType === 'limit' ? ` (${C(betSize(h))} bets)` : ''}`);
         return;
       }
       continue; // nobody can bet; keep dealing
@@ -360,7 +371,7 @@ function runSteps(g) {
       h.actions.push({ label, items: [] });
       h.toAct = nextInOrder(h, h.button, s => !h.ps[s].folded);
       for (const s of live(h)) h.ps[s].last = '';
-      log(g, `${label} — pot ${potTotal(h)}`);
+      log(g, `${label} — pot ${C(potTotal(h))}`);
       return;
     }
     dealStep(g, h, step);
@@ -474,12 +485,12 @@ function showdown(g) {
         g.seats[w].stack += part.shares[w]; won[w] = (won[w] || 0) + part.shares[w];
         const dimLabel = part.dim < 0 ? ' (nobody qualified)' : G.dims.length > 1 ? ` (${DIMS[G.dims[part.dim]].label.toLowerCase()})` : '';
         const e = part.dim < 0 ? fallback[w] : evals[w][part.dim];
-        log(g, `${nameOf(g, +w)} wins ${part.shares[w]} from ${label}${dimLabel}${pt.eligible.length > 1 && e ? ` with ${e.name}` : ''}`);
+        log(g, `${nameOf(g, +w)} wins ${C(part.shares[w])} from ${label}${dimLabel}${pt.eligible.length > 1 && e ? ` with ${e.name}` : ''}`);
       }
     }
   });
   h.results = { winners: Object.keys(won).map(Number), won, names };
-  for (const s of h.order) h.ps[s].last = won[s] ? `Wins ${won[s]}` : (h.ps[s].folded ? h.ps[s].last : '');
+  for (const s of h.order) h.ps[s].last = won[s] ? `Wins ${C(won[s])}` : (h.ps[s].folded ? h.ps[s].last : '');
   endHand(g, SHOWDOWN_MS, won);
 }
 
@@ -490,8 +501,8 @@ function endUncontested(g) {
   g.seats[w].stack += amt;
   h.phase = 'done'; h.toAct = null;
   h.results = { winners: [w], won: { [w]: amt }, names: {} };
-  h.ps[w].last = `Wins ${amt}`;
-  log(g, `${nameOf(g, w)} wins ${amt} uncontested`);
+  h.ps[w].last = `Wins ${C(amt)}`;
+  log(g, `${nameOf(g, w)} wins ${C(amt)} uncontested`);
   endHand(g, FOLD_MS, { [w]: amt });
 }
 
@@ -512,26 +523,31 @@ function endHand(g, delay, won) {
   g.seats.forEach((st, i) => { if (st && st.leaving) removeSeat(g, i); });
   const earliest = Date.now() + delay;
   if (g.settings.mode === 'loser' && loser !== null && g.seats[loser] && g.running && !g.paused) {
-    const ms = g.settings.chooseTime * 1000;
-    g.choosing = { seat: loser, token: g.seats[loser].token, deadline: Date.now() + ms, earliest };
-    log(g, `${nameOf(g, loser)} lost the most and picks the next game`);
-    g.chooseTimer = setTimeout(() => {
-      if (!g.choosing) return;
-      log(g, `${nameOf(g, loser)} didn't choose in time; same game again`);
-      g.choosing = null;
-      startHand(g);
-    }, ms);
+    // the loser opens the picker with a button, so the finished hand stays on screen
+    beginChoosing(g, loser, earliest);
   } else {
     g.nextTimer = setTimeout(() => startHand(g), delay);
   }
   afterChange(g);
 }
 
+function beginChoosing(g, loser, earliest) {
+  const ms = g.settings.chooseTime * 1000;
+  g.choosing = { seat: loser, token: g.seats[loser].token, deadline: Date.now() + ms, earliest };
+  log(g, `${nameOf(g, loser)} lost the most and picks the next game`);
+  g.chooseTimer = setTimeout(() => {
+    if (!g.choosing) return;
+    log(g, `${nameOf(g, loser)} didn't choose in time; same game again`);
+    g.choosing = null;
+    startHand(g);
+  }, ms);
+}
+
 function removeSeat(g, i) {
   const st = g.seats[i];
   if (!st) return;
   ledgerEntry(g, st.token, st.name).cashOut += st.stack + (st.pendingAddon || 0);
-  log(g, `${st.name} leaves the table with ${st.stack + (st.pendingAddon || 0)}`);
+  log(g, `${st.name} leaves the table with ${C(st.stack + (st.pendingAddon || 0))}`);
   g.seats[i] = null;
 }
 
@@ -580,7 +596,7 @@ function view(g, token) {
     if (!st) return null;
     const p = h && h.ps[i];
     let cards = null, up = null;
-    if (p && (!p.folded || i === me)) {
+    if (p && (!p.folded || i === me || h.reveal[i])) {
       const visible = i === me || h.reveal[i];
       cards = p.cards.map((c, k) => (visible || p.up[k] ? c : null));
       up = p.up.slice();
@@ -589,7 +605,7 @@ function view(g, token) {
       name: st.name, stack: st.stack, sittingOut: st.sittingOut, leaving: st.leaving,
       connected: [...g.conns].some(c => c.data.token === st.token),
       host: st.token === g.hostToken, me: i === me,
-      inHand: !!p, folded: p ? p.folded : false, allIn: p ? p.allIn : false,
+      inHand: !!p, folded: p ? p.folded : false, allIn: p ? p.allIn : false, capped: p ? !!p.capped : false,
       bet: p ? p.bet : 0, cards, up, draws: p ? p.draws : [], last: p ? p.last : '',
       justDrew: i === me && p ? p.justDrew : [], pendingAddon: st.pendingAddon || 0,
     };
@@ -598,12 +614,13 @@ function view(g, token) {
   if (h) {
     const G = GAMES[h.game], F = FAMILIES[G.family];
     hand = {
-      num: h.num, game: h.game, gameName: G.name, structure: h.structure, label: gameLabel(h.game, h.structure),
+      num: h.num, game: h.game, gameName: G.name, structure: h.structure, label: gameLabel(h.game, h.structure, h.capBB), capChips: h.capChips,
       family: G.family, phase: h.phase, betRound: h.betRound, drawRound: h.drawRound,
       roundName: h.phase === 'draw' ? (h.drawMode && h.drawMode.exact ? `Discard ${h.drawMode.exact}` : F.draws[h.drawRound]) : F.rounds[h.betRound],
       drawExact: h.phase === 'draw' && h.drawMode ? h.drawMode.exact : null, board2: h.board2, stud: !F.blinds,
       toAct: h.toAct, button: h.button, board: h.board, totalPot: potTotal(h),
       deadline: h.deadline, results: h.results, actions: h.actions, loser: h.loser ?? null,
+      revealed: Object.keys(h.reveal).map(Number), shownNames: h.shownNames || {},
       sb: h.sb, bb: h.bb, betSize: betSize(h), bringInPending: h.bringInPending,
     };
   }
@@ -623,7 +640,7 @@ function view(g, token) {
     ledger, log: g.log.slice(-250), chat: g.chat.slice(-100),
     hostName: (g.seats.find(s => s && s.token === g.hostToken) || {}).name || null,
     games: Object.fromEntries(Object.entries(GAMES).map(([k, v]) => [k, { name: v.name, group: v.group, family: v.family, desc: v.desc }])),
-    structNames: STRUCT_NAMES,
+    structNames: STRUCT_NAMES, tenGame: TEN_GAME,
   };
 }
 function broadcast(g) { for (const c of g.conns) c.emit('state', view(g, c.data.token)); }
@@ -672,7 +689,7 @@ io.on('connection', socket => {
       if (g.seats.some(s => s && s.name.toLowerCase() === r.name.toLowerCase())) r.name += ` (${r.seat + 1})`;
       g.seats[r.seat] = { token: r.token, name: r.name, stack: r.amount, sittingOut: false, leaving: false, pendingAddon: 0 };
       ledgerEntry(g, r.token, r.name).buyIn += r.amount;
-      log(g, `${r.name} sits in seat ${r.seat + 1} with ${r.amount}`);
+      log(g, `${r.name} sits in seat ${r.seat + 1} with ${C(r.amount)}`);
     } else {
       const s = seatOf(g, r.token);
       if (s < 0) return;
@@ -680,7 +697,7 @@ io.on('connection', socket => {
       ledgerEntry(g, r.token, st.name).buyIn += r.amount;
       const inHand = g.hand && g.hand.phase !== 'done' && g.hand.ps[s];
       if (inHand) st.pendingAddon += r.amount; else st.stack += r.amount;
-      log(g, `${st.name} adds ${r.amount}${inHand ? ' (after this hand)' : ''}`);
+      log(g, `${st.name} adds ${C(r.amount)}${inHand ? ' (after this hand)' : ''}`);
     }
     if (g.running && !g.hand && !g.nextTimer && !g.choosing) startHand(g);
   }
@@ -702,8 +719,19 @@ io.on('connection', socket => {
     const st = STRUCT_NAMES[structure] ? structure : g.settings.structures[game];
     g.choice = { game, structure: st };
     g.choosing = null; clearTimeout(g.chooseTimer);
-    log(g, `${nameOf(g, ch.seat)} chooses ${STRUCT_NAMES[st]} ${GAMES[game].name}`);
+    log(g, `${nameOf(g, ch.seat)} chooses ${structName(st, g.settings.capBB)} ${GAMES[game].name}`);
     g.nextTimer = setTimeout(() => startHand(g), Math.max(800, ch.earliest - Date.now()));
+    broadcast(g);
+  });
+
+  // After a hand is over, anyone who was dealt in (folded, lost or won) may turn their cards face up.
+  on('showHand', () => {
+    const s = seatOf(g, token()), h = g.hand;
+    if (s < 0 || !h || h.phase !== 'done' || !h.ps[s] || h.reveal[s]) return;
+    h.reveal[s] = true;
+    h.shownNames = h.shownNames || {};
+    h.shownNames[s] = describe(h, s) || '';
+    log(g, `${nameOf(g, s)} shows ${h.ps[s].cards.join(' ')}${h.shownNames[s] ? ` (${h.shownNames[s]})` : ''}`);
     broadcast(g);
   });
 
@@ -728,7 +756,7 @@ io.on('connection', socket => {
     if (!st || amount === null) return;
     if (g.hand && g.hand.phase !== 'done' && g.hand.ps[seat]) return socket.emit('toast', 'Wait until the hand ends to change that stack.');
     ledgerEntry(g, st.token, st.name).buyIn += amount - st.stack;
-    log(g, `Host set ${st.name}'s stack to ${amount}`);
+    log(g, `Host set ${st.name}'s stack to ${C(amount)}`);
     st.stack = amount;
     if (g.running && !g.hand) startHand(g);
     broadcast(g);
@@ -739,7 +767,8 @@ io.on('connection', socket => {
     if (GAMES[d.game]) s.game = d.game;
     if (['fixed', 'rotate', 'loser'].includes(d.mode)) { if (s.mode !== d.mode) g.rot = { idx: 0, left: null }; s.mode = d.mode; }
     if (d.structures && typeof d.structures === 'object') for (const k in GAMES) if (STRUCT_NAMES[d.structures[k]]) s.structures[k] = d.structures[k];
-    if (Array.isArray(d.rotation)) { const r = d.rotation.filter(x => GAMES[x]); if (r.length) { s.rotation = r; g.rot = { idx: 0, left: null }; } }
+    if (Array.isArray(d.rotation)) { const r = d.rotation.map(String).filter(x => parseEntry(x, s.structures)); if (r.length) { s.rotation = r; g.rot = { idx: 0, left: null }; } }
+    const cap = int(d.capBB, 1, 10000); if (cap !== null) s.capBB = cap;
     const nsb = int(d.sb, 1, 1e7), nbb = int(d.bb, 1, 1e7);
     if (nsb && nbb && nbb >= nsb) { s.sb = nsb; s.bb = nbb; }
     const an = int(d.ante, 0, 1e7); if (an !== null) s.ante = an;
@@ -747,7 +776,7 @@ io.on('connection', socket => {
     const tt = int(d.turnTime, 0, 600); if (tt !== null) s.turnTime = tt;
     const ct = int(d.chooseTime, 5, 300); if (ct !== null) s.chooseTime = ct;
     if (s.mode === 'fixed') g.lastGame = null;
-    const modeText = s.mode === 'rotate' ? `rotation: ${s.rotation.map(x => GAMES[x].name).join(', ')}` : s.mode === 'loser' ? "loser's choice" : gameLabel(s.game, s.structures[s.game]);
+    const modeText = s.mode === 'rotate' ? `rotation: ${s.rotation.map(x => { const e = parseEntry(x, s.structures); return gameLabel(e.game, e.structure, s.capBB); }).join(', ')}` : s.mode === 'loser' ? "loser's choice" : gameLabel(s.game, s.structures[s.game], s.capBB);
     log(g, `Host updated settings — ${modeText}; blinds ${s.sb}/${s.bb}, ante ${s.ante}, bring-in ${s.bringIn} (from next hand)`);
     broadcast(g);
   });

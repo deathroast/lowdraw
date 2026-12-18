@@ -31,13 +31,13 @@ Free Render services go to sleep after about 15 minutes without visitors and tak
 | Double board | Double Board Omaha, Double Board 5-Card Omaha, Double Board Hold'em |
 | Drawmaha | Drawmaha, Drawmaha 2-7, Drawmaha A-5, Dramadugi |
 
-Every game can be set to limit, pot limit or no limit in the host panel. Hover a game name, or check Options at the table, for a one-line description of its rules.
+Every game can be set to limit, pot limit, no limit, or capped pot limit / no limit (each player can put in at most the cap per hand, 40 big blinds by default) in the host panel. Game menus list the classic 10-game mix first (Limit Hold'em, Limit Omaha Hi-Lo, Razz, Seven Card Stud, Stud Hi-Lo, No-Limit Hold'em, Pot-Limit Omaha, No-Limit 2-7 Single Draw, Limit 2-7 Triple Draw, Limit Badugi), then every game by variant. Hover a game name, or check Options at the table, for a one-line description of its rules.
 
 ## Choosing the game
 
 - **Same game every hand.**
-- **Loser's choice:** after each hand, the player who lost the most chips in that hand picks the next game and its betting structure (30 seconds by default, then it repeats the last game). Ties go to whoever put more in.
-- **Rotation:** the host ticks a list of games, and the table moves to the next one after each orbit.
+- **Loser's choice:** after each hand, the player who lost the most chips in that hand gets a **Pick next game** button. The finished hand stays on the table until they press it and choose a game and betting structure from a searchable list (30 seconds by default, then it repeats the last game). Ties go to whoever put more in.
+- **Rotation:** the host ticks a list of games (there's a one-click 10-Game button), and the table moves to the next one after each orbit.
 
 ## How a game works
 
@@ -45,7 +45,7 @@ Every game can be set to limit, pot limit or no limit in the host panel. Hover a
 - Friends click an empty seat, enter a name and buy-in, and you approve them from **Host**.
 - Press **Start game**. Hands deal automatically until you pause.
 
-The table shows each street's action so far in the middle of the felt, along with the board, the pot and each player's draw counts. The host can change games, structures, blinds, stud ante and bring-in, the turn timer and the pick timer between hands; set stacks; approve add-ons; and remove players. The **Ledger** tracks buy-ins, cash-outs and net results.
+The table shows each street's action so far in the middle of the felt, along with the board, the pot and each player's draw counts. The host can change games, structures, blinds, stud ante and bring-in, the turn timer and the pick timer between hands; set stacks; approve add-ons; and remove players. The **Ledger** tracks buy-ins, cash-outs and net results. After every hand, anyone who was dealt in (won, lost or folded) can press **Show hand** to turn their cards face up for the table. **Show BB** in the top bar (or Options) switches your own view between chips and big blinds.
 
 ## Rules implemented
 

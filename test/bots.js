@@ -26,15 +26,16 @@ const URL = 'http://localhost:' + process.env.PORT;
       if (st.choosing && st.choosing.me && !s.chose) {
         s.chose = st.choosing.deadline;
         const ids = Object.keys(E.GAMES); const pick = ids[Math.floor(Math.random() * ids.length)];
-        setTimeout(() => s.emit('chooseGame', { game: pick, structure: ['limit', 'pot', 'no'][Math.floor(Math.random() * 3)] }), 3);
+        setTimeout(() => s.emit('chooseGame', { game: pick, structure: ['limit', 'pot', 'no', 'potcap', 'nocap'][Math.floor(Math.random() * 5)] }), 3);
       }
       if (!st.choosing) s.chose = null;
       const me = st.mySeat; if (me < 0 || !st.hand) return;
+      if (st.hand.phase === 'done' && st.seats[me] && st.seats[me].inHand && !st.hand.revealed.includes(me) && s.shownFor !== st.hand.num && Math.random() < 0.3) { s.shownFor = st.hand.num; s.emit('showHand'); }
       const h = g.hand;
       // leak check: any visible card of another seat must be an up card or a showdown reveal
       st.seats.forEach((x, k) => {
         if (!x || k === me || !x.cards) return;
-        const revealed = st.hand.phase === 'done' && st.hand.results && st.hand.results.names[k] !== undefined;
+        const revealed = st.hand.phase === 'done' && st.hand.revealed.includes(k);
         x.cards.forEach((c, j) => { if (c && !x.up[j] && !revealed) { console.error('LEAK seat', k, st.hand.game); errors++; } });
       });
       seen.add(st.hand.game + ':' + st.hand.structure);
@@ -64,6 +65,7 @@ const URL = 'http://localhost:' + process.env.PORT;
     const out = Object.values(g.ledger).reduce((a, l) => a + l.cashOut, 0);
     const bought = Object.values(g.ledger).reduce((a, l) => a + l.buyIn, 0);
     if (onTable + inPot + out !== bought) { console.error('CHIP MISMATCH', onTable, inPot, out, bought, h.game, h.phase); errors++; }
+    if (h.capChips && h.order.some(s => h.ps[s].total > h.capChips)) { console.error('CAP EXCEEDED', h.game, h.capChips); errors++; }
     // card integrity: no duplicate cards in play
     if (h.phase !== 'done') {
       const all = [...h.board, ...h.deck, ...h.muck, ...h.order.flatMap(s => h.ps[s].cards)];
